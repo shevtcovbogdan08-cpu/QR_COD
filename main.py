@@ -12,10 +12,7 @@ from aiogram.filters import Command
 from aiogram.types import BufferedInputFile
 
 # ============ НАСТРОЙКИ ============
-# Токен берётся ТОЛЬКО из переменной окружения (задаётся в панели bothost.ru)
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-
-CATBOX_API = "https://catbox.moe/user/api.php"
 # ===================================
 
 if not BOT_TOKEN:
@@ -44,13 +41,16 @@ def make_qr(data: str) -> bytes:
     return buf.getvalue()
 
 
-async def upload_to_catbox(file_bytes: bytes, filename: str) -> str:
-    """Загружает файл на catbox.moe, возвращает прямую ссылку."""
+async def upload_photo(file_bytes: bytes, filename: str) -> str:
+    """Загружает файл на 0x0.st, возвращает прямую ссылку."""
     async with aiohttp.ClientSession() as session:
         form = aiohttp.FormData()
-        form.add_field("reqtype", "fileupload")
-        form.add_field("fileToUpload", file_bytes, filename=filename)
-        async with session.post(CATBOX_API, data=form) as resp:
+        form.add_field("file", file_bytes, filename=filename)
+        async with session.post(
+            "https://0x0.st",
+            data=form,
+            headers={"User-Agent": "Mozilla/5.0"},
+        ) as resp:
             text = (await resp.text()).strip()
             if not text.startswith("http"):
                 raise RuntimeError(f"Не удалось загрузить: {text}")
@@ -60,19 +60,21 @@ async def upload_to_catbox(file_bytes: bytes, filename: str) -> str:
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     await message.answer(
-        "👋 Привет!\n\n"
-        "Отправь мне:\n"
-        "📷 <b>фото</b> — загружу на хостинг и сделаю QR со ссылкой на него\n"
-        "🔗 <b>ссылку</b> — сделаю QR\n"
-        "📝 <b>текст</b> — сделаю QR\n"
+        "👋 Привет! Я делаю QR-коды.\n\n"
+        "📷 Фото → QR со ссылкой\n"
+        "🔗 Ссылка → QR\n"
+        "📝 Текст → QR\n\n"
+        "Просто отправь что-нибудь!"
     )
 
 
 @dp.message(Command("help"))
 async def cmd_help(message: types.Message):
     await message.answer(
-        "Просто отправь фото, ссылку или текст — и получишь QR-код.\n"
-        "Для фото сначала загружается картинка на хостинг, потом QR ведёт на неё."
+        "Отправь мне фото, ссылку или текст — получишь QR-код.\n\n"
+        "📷 Фото загружается на хостинг, QR ведёт на картинку.\n"
+        "🔗 Ссылка кодируется напрямую.\n"
+        "📝 Текст кодируется как есть."
     )
 
 
@@ -80,7 +82,6 @@ async def cmd_help(message: types.Message):
 async def handle_photo(message: types.Message, bot: Bot):
     wait = await message.answer("⏳ Обрабатываю фото...")
     try:
-        # берём самое большое фото
         photo = message.photo[-1]
         file = await bot.get_file(photo.file_id)
 
@@ -88,10 +89,7 @@ async def handle_photo(message: types.Message, bot: Bot):
         await bot.download_file(file.file_path, buf)
         raw = buf.getvalue()
 
-        # загружаем и получаем ссылку
-        url = await upload_to_catbox(raw, "photo.jpg")
-
-        # генерируем QR
+        url = await upload_photo(raw, "photo.jpg")
         qr_bytes = make_qr(url)
 
         await message.answer_photo(
@@ -141,7 +139,7 @@ async def main():
         format="%(asctime)s | %(levelname)s | %(message)s",
     )
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
-    print("Бот запущен на bothost.ru. Ожидаю сообщения...")
+    print("Бот запущен. Ожидаю сообщения...")
     await dp.start_polling(bot)
 
 
