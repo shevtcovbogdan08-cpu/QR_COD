@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 import logging
 import os
 
@@ -16,10 +17,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 # ===================================
 
 if not BOT_TOKEN:
-    raise SystemExit(
-        "❌ BOT_TOKEN не задан.\n"
-        "Добавьте переменную окружения BOT_TOKEN в настройках бота на bothost.ru."
-    )
+    raise SystemExit("❌ BOT_TOKEN не задан. Добавьте переменную окружения BOT_TOKEN.")
 
 dp = Dispatcher()
 
@@ -35,7 +33,6 @@ def make_qr(data: str) -> bytes:
     qr.add_data(data)
     qr.make(fit=True)
     img = qr.make_image(fill_color="black", back_color="white")
-
     buf = io.BytesIO()
     img.save(buf, format="PNG")
     return buf.getvalue()
@@ -43,14 +40,11 @@ def make_qr(data: str) -> bytes:
 
 async def upload_photo(file_bytes: bytes, filename: str) -> str:
     """Пробует загрузить файл на несколько хостингов по очереди."""
-    # Список хостингов: (URL, ключ поля, имя хостинга)
-    # 1. 0x0.st (работает без регистрации)
-    # 2. tmpfiles.org (работает без регистрации)
-    # 3. file.io (работает без регистрации)
     hosts = [
-        ("https://0x0.st", "file", "0x0.st"),
+        ("https://envs.sh", "file", "envs.sh"),
+        ("https://0.vern.cc", "file", "0.vern.cc"),
+        ("https://uguu.se/upload", "files[]", "uguu.se"),
         ("https://tmpfiles.org/api/v1/upload", "file", "tmpfiles.org"),
-        ("https://file.io", "file", "file.io"),
     ]
 
     last_error = None
@@ -64,35 +58,42 @@ async def upload_photo(file_bytes: bytes, filename: str) -> str:
                 headers = {"User-Agent": "Mozilla/5.0"}
                 async with session.post(url, data=form, headers=headers, timeout=20) as resp:
                     if resp.status != 200:
-                        raise RuntimeError(f"{host_name} вернул статус {resp.status}")
+                        raise RuntimeError(f"{host_name}: статус {resp.status}")
 
                     text = (await resp.text()).strip()
 
-                    # 0x0.st и tmpfiles.org возвращают просто ссылку
+                    # 0x0-совместимые (envs.sh, 0.vern.cc) возвращают просто ссылку
                     if text.startswith("http"):
-                        logging.info(f"Успешно загружено на {host_name}: {text}")
+                        logging.info(f"✅ Загружено на {host_name}: {text}")
                         return text
 
-                    # file.io возвращает JSON
-                    if host_name == "file.io" and '"link"' in text:
+                    # uguu.se возвращает JSON
+                    if host_name == "uguu.se" and text.startswith("{"):
                         try:
-                            import json
                             data = json.loads(text)
-                            link = data.get("link")
+                            link = data.get("files", [{}])[0].get("url")
                             if link:
-                                logging.info(f"Успешно загружено на {host_name}: {link}")
                                 return link
-                        except json.JSONDecodeError:
+                        except (json.JSONDecodeError, IndexError, KeyError):
                             pass
 
-                    raise RuntimeError(f"{host_name} вернул неожиданный ответ: {text[:100]}")
+                    # tmpfiles.org возвращает JSON с полем "url"
+                    if host_name == "tmpfiles.org" and text.startswith("{"):
+                        try:
+                            data = json.loads(text)
+                            link = data.get("data", {}).get("url")
+                            if link:
+                                return link
+                        except (json.JSONDecodeError, KeyError):
+                            pass
+
+                    raise RuntimeError(f"{host_name}: неожиданный ответ: {text[:100]}")
 
             except Exception as e:
-                logging.warning(f"Не удалось загрузить на {host_name}: {e}")
+                logging.warning(f"❌ Не удалось загрузить на {host_name}: {e}")
                 last_error = e
                 continue
 
-    # Если все хостинги упали
     raise RuntimeError(f"Все хостинги недоступны. Последняя ошибка: {last_error}")
 
 
@@ -128,9 +129,7 @@ async def handle_photo(message: types.Message, bot: Bot):
         await bot.download_file(file.file_path, buf)
         raw = buf.getvalue()
 
-        # Пробуем загрузить на несколько хостингов
         url = await upload_photo(raw, "photo.jpg")
-
         qr_bytes = make_qr(url)
 
         await message.answer_photo(
