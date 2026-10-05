@@ -42,19 +42,58 @@ def make_qr(data: str) -> bytes:
 
 
 async def upload_photo(file_bytes: bytes, filename: str) -> str:
-    """Загружает файл на 0x0.st, возвращает прямую ссылку."""
+    """Пробует загрузить файл на несколько хостингов по очереди."""
+    # Список хостингов: (URL, ключ поля, имя хостинга)
+    # 1. 0x0.st (работает без регистрации)
+    # 2. tmpfiles.org (работает без регистрации)
+    # 3. file.io (работает без регистрации)
+    hosts = [
+        ("https://0x0.st", "file", "0x0.st"),
+        ("https://tmpfiles.org/api/v1/upload", "file", "tmpfiles.org"),
+        ("https://file.io", "file", "file.io"),
+    ]
+
+    last_error = None
     async with aiohttp.ClientSession() as session:
-        form = aiohttp.FormData()
-        form.add_field("file", file_bytes, filename=filename)
-        async with session.post(
-            "https://0x0.st",
-            data=form,
-            headers={"User-Agent": "Mozilla/5.0"},
-        ) as resp:
-            text = (await resp.text()).strip()
-            if not text.startswith("http"):
-                raise RuntimeError(f"Не удалось загрузить: {text}")
-            return text
+        for url, field_name, host_name in hosts:
+            try:
+                logging.info(f"Пробую загрузить на {host_name}...")
+                form = aiohttp.FormData()
+                form.add_field(field_name, file_bytes, filename=filename)
+
+                headers = {"User-Agent": "Mozilla/5.0"}
+                async with session.post(url, data=form, headers=headers, timeout=20) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"{host_name} вернул статус {resp.status}")
+
+                    text = (await resp.text()).strip()
+
+                    # 0x0.st и tmpfiles.org возвращают просто ссылку
+                    if text.startswith("http"):
+                        logging.info(f"Успешно загружено на {host_name}: {text}")
+                        return text
+
+                    # file.io возвращает JSON
+                    if host_name == "file.io" and '"link"' in text:
+                        try:
+                            import json
+                            data = json.loads(text)
+                            link = data.get("link")
+                            if link:
+                                logging.info(f"Успешно загружено на {host_name}: {link}")
+                                return link
+                        except json.JSONDecodeError:
+                            pass
+
+                    raise RuntimeError(f"{host_name} вернул неожиданный ответ: {text[:100]}")
+
+            except Exception as e:
+                logging.warning(f"Не удалось загрузить на {host_name}: {e}")
+                last_error = e
+                continue
+
+    # Если все хостинги упали
+    raise RuntimeError(f"Все хостинги недоступны. Последняя ошибка: {last_error}")
 
 
 @dp.message(Command("start"))
@@ -89,7 +128,9 @@ async def handle_photo(message: types.Message, bot: Bot):
         await bot.download_file(file.file_path, buf)
         raw = buf.getvalue()
 
+        # Пробуем загрузить на несколько хостингов
         url = await upload_photo(raw, "photo.jpg")
+
         qr_bytes = make_qr(url)
 
         await message.answer_photo(
