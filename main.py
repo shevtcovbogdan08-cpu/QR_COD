@@ -21,7 +21,6 @@ from aiogram.types import (
 # ============ НАСТРОЙКИ ============
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
 PORT = int(os.environ.get("PORT", 8080))
-# Публичный URL мини-приложения (bothost обычно даёт его в env, но можно вписать вручную)
 WEBAPP_URL = os.environ.get("WEBAPP_URL", "").strip()
 # ===================================
 
@@ -32,7 +31,7 @@ dp = Dispatcher()
 bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
 
 
-# ---------- Генерация QR ----------
+# ================= ГЕНЕРАЦИЯ QR =================
 def make_qr(data: str) -> bytes:
     qr = qrcode.QRCode(
         version=None,
@@ -48,7 +47,7 @@ def make_qr(data: str) -> bytes:
     return buf.getvalue()
 
 
-# ---------- Загрузка фото на хостинг ----------
+# ================= ЗАГРУЗКА ФОТО =================
 async def upload_photo(file_bytes: bytes, filename: str) -> str:
     hosts = [
         ("https://envs.sh", "file", "envs.sh"),
@@ -105,14 +104,158 @@ async def upload_photo(file_bytes: bytes, filename: str) -> str:
     raise RuntimeError(f"Все хостинги недоступны. Ошибка: {last_error}")
 
 
+# ================= HTML МИНИ-ПРИЛОЖЕНИЯ =================
+INDEX_HTML = """<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>QR Генератор</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--tg-theme-bg-color, #ffffff);
+            color: var(--tg-theme-text-color, #000000);
+            margin: 0; padding: 16px; min-height: 100vh;
+        }
+        h1 { font-size: 1.4rem; margin: 0 0 16px; text-align: center; }
+        .tabs {
+            display: flex; gap: 8px; margin-bottom: 16px;
+            background: var(--tg-theme-secondary-bg-color, #f0f0f0);
+            padding: 4px; border-radius: 10px;
+        }
+        .tab {
+            flex: 1; padding: 10px; text-align: center; border-radius: 8px;
+            font-size: 0.95rem; font-weight: 600; cursor: pointer;
+            color: var(--tg-theme-hint-color, #888);
+        }
+        .tab.active {
+            background: var(--tg-theme-button-color, #2481cc);
+            color: var(--tg-theme-button-text-color, #ffffff);
+        }
+        .panel { display: none; }
+        .panel.active { display: block; }
+        textarea, input[type=text] {
+            width: 100%; padding: 14px; margin-bottom: 12px;
+            border-radius: 10px; border: 1px solid var(--tg-theme-hint-color, #ccc);
+            background: var(--tg-theme-secondary-bg-color, #f0f0f0);
+            color: var(--tg-theme-text-color, #000); font-size: 1rem;
+            font-family: inherit; resize: none;
+        }
+        button {
+            width: 100%; padding: 14px; border: none; border-radius: 10px;
+            background: var(--tg-theme-button-color, #2481cc);
+            color: var(--tg-theme-button-text-color, #fff);
+            font-size: 1rem; font-weight: 600; cursor: pointer;
+        }
+        button:active { opacity: 0.7; }
+        .file-label {
+            display: block; padding: 14px; border-radius: 10px;
+            border: 2px dashed var(--tg-theme-hint-color, #ccc);
+            text-align: center; cursor: pointer; margin-bottom: 12px;
+            font-size: 0.95rem; color: var(--tg-theme-hint-color, #888);
+        }
+        input[type=file] { display: none; }
+        #qr-result { margin-top: 20px; text-align: center; }
+        #qr-result img { max-width: 100%; border-radius: 12px; background: #fff; padding: 8px; }
+        .error { color: #ff4d4d; margin-top: 12px; text-align: center; font-size: 0.9rem; }
+        .loader { text-align: center; margin-top: 16px; color: var(--tg-theme-hint-color, #888); }
+        .download-btn {
+            margin-top: 12px;
+            background: var(--tg-theme-secondary-bg-color, #f0f0f0);
+            color: var(--tg-theme-text-color, #000);
+        }
+    </style>
+</head>
+<body>
+    <h1>QR Генератор</h1>
+    <div class="tabs">
+        <div class="tab active" onclick="switchTab('text')">📝 Текст</div>
+        <div class="tab" onclick="switchTab('photo')">📷 Фото</div>
+    </div>
+    <div class="panel active" id="panel-text">
+        <textarea id="qr-text" rows="4" placeholder="Введите текст или ссылку..."></textarea>
+        <button onclick="generateText()">Создать QR</button>
+    </div>
+    <div class="panel" id="panel-photo">
+        <label class="file-label" for="photo-input" id="file-label">Нажмите, чтобы выбрать фото</label>
+        <input type="file" id="photo-input" accept="image/*">
+        <button onclick="generatePhoto()">Загрузить и создать QR</button>
+    </div>
+    <div id="qr-result"></div>
+    <div id="error" class="error"></div>
+    <div id="loader" class="loader" style="display:none;">⏳ Генерирую...</div>
+    <script>
+        const tg = window.Telegram?.WebApp;
+        if (tg) { tg.ready(); tg.expand(); }
+        let selectedFile = null;
+        function switchTab(tab) {
+            document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+            event.target.classList.add('active');
+            document.getElementById('panel-' + tab).classList.add('active');
+        }
+        function showError(m) { document.getElementById('error').textContent = m; }
+        function clearResult() {
+            document.getElementById('qr-result').innerHTML = '';
+            document.getElementById('error').textContent = '';
+        }
+        async function generateText() {
+            const text = document.getElementById('qr-text').value.trim();
+            clearResult();
+            if (!text) { showError('Введите текст'); return; }
+            document.getElementById('loader').style.display = 'block';
+            try {
+                const r = await fetch('/generate', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                    body: new URLSearchParams({text})
+                });
+                if (!r.ok) { const e = await r.json().catch(()=>({})); throw new Error(e.error || 'Ошибка'); }
+                showQrImage(await r.blob());
+            } catch (e) { showError(e.message); }
+            finally { document.getElementById('loader').style.display = 'none'; }
+        }
+        document.getElementById('photo-input').addEventListener('change', (e) => {
+            selectedFile = e.target.files[0] || null;
+            document.getElementById('file-label').textContent =
+                selectedFile ? '✅ ' + selectedFile.name : 'Нажмите, чтобы выбрать фото';
+        });
+        async function generatePhoto() {
+            clearResult();
+            if (!selectedFile) { showError('Выберите фото'); return; }
+            document.getElementById('loader').style.display = 'block';
+            try {
+                const fd = new FormData();
+                fd.append('photo', selectedFile);
+                const r = await fetch('/generate_photo', { method: 'POST', body: fd });
+                if (!r.ok) { const e = await r.json().catch(()=>({})); throw new Error(e.error || 'Ошибка'); }
+                showQrImage(await r.blob());
+            } catch (e) { showError(e.message); }
+            finally { document.getElementById('loader').style.display = 'none'; }
+        }
+        function showQrImage(blob) {
+            const url = URL.createObjectURL(blob);
+            document.getElementById('qr-result').innerHTML =
+                `<img src="${url}" alt="QR"><button class="download-btn" onclick="downloadQr('${url}')">💾 Скачать</button>`;
+        }
+        function downloadQr(url) {
+            const a = document.createElement('a');
+            a.href = url; a.download = 'qr.png'; a.click();
+        }
+    </script>
+</body>
+</html>"""
+
+
 # ================= ВЕБ-СЕРВЕР =================
 async def handle_index(request: web.Request) -> web.Response:
-    """Отдаёт HTML мини-приложения."""
-    return web.FileResponse("./webapp/index.html")
+    return web.Response(text=INDEX_HTML, content_type="text/html")
 
 
 async def handle_generate(request: web.Request) -> web.Response:
-    """Принимает текст, возвращает PNG с QR."""
     try:
         data = await request.post()
         qr_text = (data.get("text") or "").strip()
@@ -138,7 +281,6 @@ async def handle_generate(request: web.Request) -> web.Response:
 
 
 async def handle_generate_photo(request: web.Request) -> web.Response:
-    """Принимает фото, загружает на хостинг, возвращает PNG с QR."""
     try:
         reader = await request.multipart()
         photo_bytes = None
@@ -161,10 +303,7 @@ async def handle_generate_photo(request: web.Request) -> web.Response:
         return web.Response(
             body=qr_png,
             content_type="image/png",
-            headers={
-                "Cache-Control": "no-store",
-                "X-Photo-Url": url,
-            },
+            headers={"Cache-Control": "no-store", "X-Photo-Url": url},
         )
     except Exception as e:
         logging.exception("photo error")
@@ -172,7 +311,7 @@ async def handle_generate_photo(request: web.Request) -> web.Response:
 
 
 async def start_webapp():
-    app = web.Application(client_max_size=20 * 1024 * 1024)  # 20 МБ
+    app = web.Application(client_max_size=20 * 1024 * 1024)
     app.router.add_get("/", handle_index)
     app.router.add_post("/generate", handle_generate)
     app.router.add_post("/generate_photo", handle_generate_photo)
@@ -278,8 +417,6 @@ async def main():
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
     )
-
-    # Запускаем веб-сервер и бота параллельно
     await start_webapp()
     logging.info("🤖 Бот запущен")
     await dp.start_polling(bot)
