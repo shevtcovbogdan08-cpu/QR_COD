@@ -251,21 +251,22 @@ INDEX_HTML = """<!DOCTYPE html>
 
 
 # ================= ВЕБ-СЕРВЕР =================
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+INDEX_PATH = BASE_DIR / "index.html"
+
+
 async def handle_index(request: web.Request) -> web.Response:
+    if INDEX_PATH.exists():
+        html_content = INDEX_PATH.read_text(encoding="utf-8")
+        return web.Response(
+            text=html_content,
+            content_type="text/html",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
     return web.Response(text=INDEX_HTML, content_type="text/html")
 
-
-async def handle_generate(request: web.Request) -> web.Response:
-    try:
-        data = await request.post()
-        qr_text = (data.get("text") or "").strip()
-
-        if not qr_text:
-            return web.json_response(
-                {"ok": False, "error": "Пустой текст"}, status=400
-            )
-        if len(qr_text) > 2000:
-            return web.json_response(
                 {"ok": False, "error": "Слишком длинный текст"}, status=400
             )
 
